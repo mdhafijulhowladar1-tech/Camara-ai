@@ -1,16 +1,29 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Unzip project
-        run: unzip -o "$(ls CameraAI_step*.zip | sort -V | tail -1)"
+        run: |
+          if ls CameraAI_step*.zip >/dev/null 2>&1; then unzip -o "$(ls CameraAI_step*.zip | sort -V | tail -1)"; fi
+      - name: Restore backup
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p saved/done dl
+          gh release download backup -D dl -p '*.tar' || echo "আগের ব্যাকআপ নেই"
+          for f in dl/*.tar; do [ -f "$f" ] && tar xf "$f" --skip-old-files; done
+          rm -rf dl
       - uses: actions/setup-python@v5
         with: { python-version: '3.11' }
       - name: Make YOLO model
         run: |
+          touch /tmp/stamp
+          if [ -f saved/done/yolo-v1 ]; then echo "ব্যাকআপ থেকে নেওয়া হলো"; exit 0; fi
+          (
           pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
           pip install ultralytics==8.3.100 onnx==1.17.0
           yolo export model=yolo11n.pt format=onnx imgsz=320 opset=17 simplify=False
@@ -22,8 +35,16 @@ jobs:
           echo "292bdf157a9ec7315f34b567cb93467c5043cd1889a1cc18abbfdeb88d7a948d  yoloe-11s-seg-pf.pt" | sha256sum -c
           python train_colab.py many
           cp out/many.onnx out/many.txt app/src/main/assets/
+          )
+          touch saved/done/yolo-v1
+      - name: Back up yolo
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash backup.sh yolo
       - name: Get face, age, plant, insect models
         run: |
+          touch /tmp/stamp
+          if [ -f saved/done/face-plant-v1 ]; then echo "ব্যাকআপ থেকে নেওয়া হলো"; exit 0; fi
+          (
           cd app/src/main/assets
           curl -fL -o sface.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
           echo "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  sface.onnx" | sha256sum -c
@@ -65,8 +86,16 @@ jobs:
           curl -fL -o spoof.onnx https://raw.githubusercontent.com/suriAI/face-antispoof-onnx/2f8dd93dd0fd9d120f08e83d9020719f67ffdb68/models/best/98.20/best_model.onnx
           test $(stat -c %s spoof.onnx) -eq 1912594
           curl -fL -o mesh.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          )
+          touch saved/done/face-plant-v1
+      - name: Back up face-plant
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash backup.sh face-plant
       - name: Get photo score and painting models
         run: |
+          touch /tmp/stamp
+          if [ -f saved/done/photo-v1 ]; then echo "ব্যাকআপ থেকে নেওয়া হলো"; exit 0; fi
+          (
           cd app/src/main/assets
           curl -fL -o nima.tflite https://huggingface.co/litert-community/NIMA-LiteRT/resolve/main/nima_aesthetic_fp16.tflite
           curl -fL -o style.onnx https://media.githubusercontent.com/media/onnx/models/main/validated/vision/style_transfer/fast_neural_style/model/mosaic-9.onnx
@@ -81,8 +110,16 @@ jobs:
           curl -fL -o plantnet.json $H/PlantNet-300K-ResNet18-LiteRT/resolve/main/plantnet300K_species_id_2_name.json
           test $(stat -c %s hsemotion.tflite) -gt 5000000 && test $(stat -c %s plantnet.tflite) -gt 40000000 && test $(stat -c %s plantnet.json) -gt 10000
           for f in nima.tflite style.onnx; do test $(stat -c %s $f) -gt 1000000; done
+          )
+          touch saved/done/photo-v1
+      - name: Back up photo
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash backup.sh photo
       - name: Get lab models
         run: |
+          touch /tmp/stamp
+          if [ -f saved/done/lab-v1 ]; then echo "ব্যাকআপ থেকে নেওয়া হলো"; exit 0; fi
+          (
           cd app/src/main/assets
           H=https://huggingface.co/litert-community
           curl -fL -o places.tflite $H/Places365-ResNet18-LiteRT/resolve/main/places_fp16.tflite
@@ -101,22 +138,59 @@ jobs:
           test $(stat -c %s tddfa_u_base.bin) -eq 816
           test $(stat -c %s tddfa_param_mean.bin) -eq 248
           test $(wc -l < kinetics.txt) -ge 599
+          )
+          touch saved/done/lab-v1
+      - name: Back up lab
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash backup.sh lab
       - name: Get Bangla names
-        run: python make_names.py
+        run: |
+          touch /tmp/stamp
+          (
+          python make_names.py
+          )
+      - name: Back up names
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash backup.sh names saved/wiki_cache.json
       - name: Translate all labels to Bangla
         continue-on-error: true
         run: |
-          pip install transformers==4.46.3 sentencepiece
+          touch /tmp/stamp
+          (
           python make_bn_labels.py
+          )
+      - name: Back up bangla
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash backup.sh bangla saved/bn_cache.json
       - name: Make Anime model
-        run: python make_anime.py
+        run: |
+          touch /tmp/stamp
+          if [ -f saved/done/anime-v1 ]; then echo "ব্যাকআপ থেকে নেওয়া হলো"; exit 0; fi
+          (
+          pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install onnx==1.17.0
+          python make_anime.py
+          )
+          touch saved/done/anime-v1
+      - name: Back up anime
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash backup.sh anime
       - name: Train fish model
         run: |
           if [ -d fish_data ]; then python train.py fish; fi
       - name: Get reading data
         run: |
+          touch /tmp/stamp
+          if [ -f saved/done/reading-v1 ]; then echo "ব্যাকআপ থেকে নেওয়া হলো"; exit 0; fi
+          (
           curl -fL -o app/src/main/assets/ben.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/ben.traineddata
           curl -fL -o app/src/main/assets/eng.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata
+          )
+          touch saved/done/reading-v1
+      - name: Back up reading
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash backup.sh reading
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
